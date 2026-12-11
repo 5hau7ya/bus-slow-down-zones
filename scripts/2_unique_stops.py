@@ -1,8 +1,9 @@
-"""Create a bus-stop list indexed by STAGE_NO from the TNSTC geofence workbook."""
+"""Create a bus-stop list keyed by coordinates from the TNSTC geofence workbook."""
 
 from __future__ import annotations
 
 import csv
+import math
 from pathlib import Path
 
 from openpyxl import load_workbook
@@ -31,30 +32,26 @@ def main() -> None:
                 normalise_header(header): index for index, header in enumerate(headers)
             }
             if {
-                "STAGE_NO",
                 "STAGE_NAME",
                 "GEOCODE",
             }.issubset(column_lookup):
                 break
         else:
             raise ValueError(
-                "STAGE_NO, STAGE_NAME, and GEOCODE headers were not found in GEOCODES."
+                "STAGE_NAME and GEOCODE headers were not found in GEOCODES."
             )
 
-        stage_column = column_lookup["STAGE_NO"]
         stop_column = column_lookup["STAGE_NAME"]
         geocode_column = column_lookup["GEOCODE"]
-        stops: dict[int, tuple[str, float, float]] = {}
+        stops: dict[tuple[float, float], str] = {}
 
         for row in rows:
-            stage_number = row[stage_column]
             stop_name = str(row[stop_column] or "").strip()
             geocode = str(row[geocode_column] or "").strip()
-            if stage_number is None or not stop_name or not geocode:
+            if not geocode:
                 continue
 
             try:
-                stage_number = int(stage_number)
                 latitude_text, longitude_text = (part.strip() for part in geocode.split(","))
                 latitude = float(latitude_text)
                 longitude = float(longitude_text)
@@ -63,9 +60,12 @@ def main() -> None:
                 # an unusable stop record.
                 continue
 
-            # Each STAGE_NO identifies one output stop. Keep its first valid
-            # source record, preserving the workbook's original order.
-            stops.setdefault(stage_number, (stop_name, latitude, longitude))
+            if not (math.isfinite(latitude) and math.isfinite(longitude)
+                    and -90 <= latitude <= 90 and -180 <= longitude <= 180):
+                continue
+
+            # Keep the first name for each exact coordinate pair, in source order.
+            stops.setdefault((latitude, longitude), stop_name)
     finally:
         workbook.close()
 
@@ -75,8 +75,7 @@ def main() -> None:
             output, fieldnames=["STOP NAME", "LATITUDE", "LONGITUDE"]
         )
         writer.writeheader()
-        for stage_number in sorted(stops):
-            stop_name, latitude, longitude = stops[stage_number]
+        for (latitude, longitude), stop_name in stops.items():
             writer.writerow(
                 {
                     "STOP NAME": stop_name,
